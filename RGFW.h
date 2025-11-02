@@ -169,6 +169,16 @@ int main() {
         nonexistant_object (@DiarrheaMcgee
 */
 
+// 追加：Objective-C ランタイム呼び出しの安全マクロ
+#if defined(__APPLE__)
+#  include <objc/message.h>
+#  if defined(__aarch64__)  /* Apple Silicon / arm64 */
+#    define RGFW_MSGSEND_STRET objc_msgSend     /* ← arm64 はこれ */
+#  else                      /* x86_64 など古いABI */
+#    define RGFW_MSGSEND_STRET objc_msgSend_stret
+#  endif
+#endif
+
 #if _MSC_VER
 	#pragma comment(lib, "gdi32")
 	#pragma comment(lib, "shell32")
@@ -11092,19 +11102,26 @@ static void RGFW__osxDidWindowResize(id self, SEL _cmd, id notification) {
 }
 
 static void RGFW__osxWindowMove(id self, SEL sel) {
-	RGFW_UNUSED(sel);
+    RGFW_UNUSED(sel);
 
-	RGFW_window* win = NULL;
-	object_getInstanceVariable(self, "RGFW_window", (void**)&win);
-	if (win == NULL) return;
+    RGFW_window* win = NULL;
+    object_getInstanceVariable(self, "RGFW_window", (void**)&win);
+    if (win == NULL) return;
+    if (win->src.window == NULL) return;          // ★ 追加ガード
 
-	NSRect frame = ((NSRect(*)(id, SEL))abi_objc_msgSend_stret)((id)win->src.window, sel_registerName("frame"));
-	win->x = (i32) frame.origin.x;
-	win->y = (i32) frame.origin.y;
+    // 安全な objc_msgSend 呼び出し（arm64は objc_msgSend、x86_64は objc_msgSend_stret）
+    typedef NSRect (*MsgSendRect)(id, SEL);
+    MsgSendRect sendRect = (MsgSendRect)RGFW_MSGSEND_STRET;
 
-	if (!(win->internal.enabledEvents & RGFW_windowMovedFlag)) return;
-	RGFW_eventQueuePushEx(e.type = RGFW_windowMoved; e.common.win = win);
-	RGFW_windowMovedCallback(win, win->x, win->y);
+    NSRect frame = sendRect((id)win->src.window, sel_registerName("frame"));
+
+    win->x = (i32)frame.origin.x;
+    win->y = (i32)frame.origin.y;
+
+    if (!(win->internal.enabledEvents & RGFW_windowMovedFlag)) return;
+
+    RGFW_eventQueuePushEx(e.type = RGFW_windowMoved; e.common.win = win);
+    RGFW_windowMovedCallback(win, win->x, win->y);
 }
 
 static void RGFW__osxViewDidChangeBackingProperties(id self, SEL _cmd) {
